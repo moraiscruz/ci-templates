@@ -85,8 +85,20 @@ jobs:
           TIMEOUT: ${{ inputs.timeout-seconds }}
         run: |
           set -euo pipefail
-          get()  { curl -fsS --max-time 20 "$API/$1" -H "x-api-key: $KEY"; }
-          post() { curl -fsS --max-time 20 -X POST "$API/$1" -H "x-api-key: $KEY" -H 'Content-Type: application/json' -d "$2" >/dev/null; }
+          # Em erro, mostra o código HTTP e o corpo (JSON de erro do Dokploy, sem segredos).
+          call() {  # $1 = método, $2 = rota, $3 = corpo (opcional)
+            local out code
+            out=$(mktemp)
+            code=$(curl -sS --max-time 20 -o "$out" -w '%{http_code}' -X "$1" "$API/$2" \
+              -H "x-api-key: $KEY" ${3:+-H 'Content-Type: application/json' -d "$3"})
+            if [ "${code:0:1}" != 2 ]; then
+              echo "::error::Dokploy $1 ${2%%\?*} → HTTP $code: $(head -c 300 "$out")" >&2
+              rm -f "$out"; return 1
+            fi
+            cat "$out"; rm -f "$out"
+          }
+          get()  { call GET "$1"; }
+          post() { call POST "$1" "$2" >/dev/null; }
 
           release() {  # $1 = imagem
             post application.update "$(jq -nc --arg a "$APP" --arg i "$1" '{applicationId:$a, dockerImage:$i}')"
