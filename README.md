@@ -36,6 +36,8 @@ jobs:
       image: ${{ needs.build.outputs.image }}
       health-url: https://example.com/api/health
       dokploy-url: ${{ vars.DOKPLOY_URL }}
+      ts-audience: ${{ vars.TS_AUDIENCE }}
+    permissions: { id-token: write }
     secrets: inherit
 ```
 
@@ -45,8 +47,13 @@ Regras que o desenho garante:
 - O health check precisa devolver o commit (`APP_VERSION`, passado como build-arg). Senão,
   use `check-version: false` e aceite que o teste não distingue versão nova de velha.
 
-Secrets do repo que faz deploy: `TS_OAUTH_CLIENT_ID`, `TS_OAUTH_SECRET`, `DOKPLOY_API_KEY`,
-`DOKPLOY_APPLICATION_ID`. Variables: `DOKPLOY_URL`, `DEPLOY_ENABLED`.
+Secrets do repo que faz deploy: `TS_OAUTH_CLIENT_ID`, `DOKPLOY_API_KEY`, `DOKPLOY_APPLICATION_ID`.
+Variables: `DOKPLOY_URL`, `TS_AUDIENCE`, `DEPLOY_ENABLED`, `HEALTH_URL`.
+
+Tailscale: use uma Trust credential **OIDC** (Settings → Trust credentials), issuer GitHub Actions,
+subject `repo:<owner>/<repo>:ref:refs/heads/main`. Nenhum segredo do Tailscale fica no GitHub, e
+só a `main` daquele repo consegue entrar na tailnet. O modo antigo (OAuth client + `TS_OAUTH_SECRET`)
+continua funcionando se `ts-audience` ficar vazio.
 
 ## Estado
 Ainda **sem tag `v1`**: os endpoints da API do Dokploy precisam ser validados num projeto piloto.

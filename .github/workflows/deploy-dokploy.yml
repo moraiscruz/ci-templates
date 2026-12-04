@@ -12,7 +12,11 @@
 #     secrets: inherit
 #
 # Secrets do repo chamador:
-#   TS_OAUTH_CLIENT_ID, TS_OAUTH_SECRET  OAuth client Tailscale (tag:ci, só alcança o painel)
+#   TS_OAUTH_CLIENT_ID                   client ID da Trust credential do Tailscale (tag:ci)
+#   TS_OAUTH_SECRET                      só no modo OAuth antigo; no modo OIDC fica vazio
+# Variable do repo chamador (modo OIDC, recomendado: nenhum segredo de longa duração):
+#   TS_AUDIENCE                          audience da credential OIDC; o caller precisa de
+#                                        `permissions: { id-token: write }` no job deploy
 #   DOKPLOY_API_KEY                      key do próprio dev (Settings → Profile → API keys)
 #   DOKPLOY_APPLICATION_ID
 #
@@ -44,9 +48,12 @@ on:
       timeout-seconds:
         type: number
         default: 300
+      ts-audience:
+        type: string
+        default: ""   # preenchido = OIDC (sem segredo); vazio = OAuth client + secret
     secrets:
       TS_OAUTH_CLIENT_ID: { required: true }
-      TS_OAUTH_SECRET: { required: true }
+      TS_OAUTH_SECRET: { required: false }
       DOKPLOY_API_KEY: { required: true }
       DOKPLOY_APPLICATION_ID: { required: true }
 
@@ -58,12 +65,14 @@ jobs:
   deploy:
     runs-on: ubuntu-latest
     timeout-minutes: 15
-    permissions: {}
+    permissions:
+      id-token: write   # só usado no modo OIDC do Tailscale
     steps:
       - uses: tailscale/github-action@064b10558093f38325e838ddea35486bdc6b1d5c # v4.4.0
         with:
           oauth-client-id: ${{ secrets.TS_OAUTH_CLIENT_ID }}
           oauth-secret: ${{ secrets.TS_OAUTH_SECRET }}
+          audience: ${{ inputs.ts-audience }}
           tags: tag:ci
       - name: Deploy, verificação e rollback
         env:
