@@ -1,0 +1,69 @@
+# Reusable workflow: CI para projetos Node (Next.js, Astro, React, libs).
+#
+# Uso no projeto (.github/workflows/ci.yml):
+#   on: { pull_request: {}, push: { branches: [main] } }
+#   jobs:
+#     ci:
+#       uses: moraiscruz/ci-templates/.github/workflows/ci-node.yml@v1
+#       with:
+#         steps: "lint typecheck test build"   # scripts npm, na ordem; ausentes são pulados
+#         postgres: true                         # sobe Postgres 17 em localhost:5432
+#
+# Contrato: o YAML só chama `npm run <script>`. Tudo roda igual na máquina local.
+# Não recebe segredos: seguro para PR de fork.
+name: ci-node
+
+on:
+  workflow_call:
+    inputs:
+      node-version:
+        type: string
+        default: "24"
+      steps:
+        type: string
+        default: "lint typecheck test build"
+      postgres:
+        type: boolean
+        default: false
+      timeout-minutes:
+        type: number
+        default: 15
+
+permissions:
+  contents: read
+
+jobs:
+  checks:
+    runs-on: ubuntu-latest
+    timeout-minutes: ${{ inputs.timeout-minutes }}
+    services:
+      postgres:
+        image: ${{ inputs.postgres && 'postgres:17' || '' }}
+        env:
+          POSTGRES_PASSWORD: postgres
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U postgres" --health-interval 5s --health-timeout 5s --health-retries 10
+    env:
+      CI: "true"
+      NEXT_TELEMETRY_DISABLED: "1"
+      TEST_DATABASE_URL: ${{ inputs.postgres && 'postgres://postgres:postgres@localhost:5432/postgres' || '' }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: ${{ inputs.node-version }}
+          cache: npm
+      - run: npm ci
+      - name: Scripts
+        run: |
+          set -euo pipefail
+          for s in ${{ inputs.steps }}; do
+            if node -e "process.exit(require('./package.json').scripts?.['$s'] ? 0 : 1)"; then
+              echo "::group::npm run $s"; npm run "$s"; echo "::endgroup::"
+            else
+              echo "::notice::script '$s' não existe em package.json, pulado"
+            fi
+          done
