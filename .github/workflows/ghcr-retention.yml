@@ -1,0 +1,32 @@
+# Reusable workflow: apaga versões antigas de imagem no GHCR, mantendo as N mais recentes.
+# Tags semver (v1.2.3) nunca são apagadas.
+#
+#   on: { schedule: [{ cron: "0 6 1 * *" }], workflow_dispatch: {} }
+#   jobs:
+#     retention:
+#       uses: moraiscruz/ci-templates/.github/workflows/ghcr-retention.yml@main
+#       permissions: { packages: write }
+name: ghcr-retention
+
+on:
+  workflow_call:
+    inputs:
+      keep:
+        type: number
+        default: 15
+
+jobs:
+  prune:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      packages: write
+    steps:
+      - id: name
+        run: echo "package=${GITHUB_REPOSITORY#*/}" >> "$GITHUB_OUTPUT"
+      - uses: actions/delete-package-versions@e5bc658cc4c965c472efe991f8beea3981499c55 # v5.0.0
+        with:
+          package-name: ${{ steps.name.outputs.package }}
+          package-type: container
+          min-versions-to-keep: ${{ inputs.keep }}
+          ignore-versions: '^v\d+\.\d+\.\d+$'

@@ -1,41 +1,49 @@
-# Reusable workflow: imagem imutável no GHCR → deploy no Dokploy → smoke test → rollback.
+# Reusable workflow: aponta um app do Dokploy para uma imagem imutável, faz deploy,
+# espera a NOVA versão responder e, se falhar, volta para a imagem anterior.
 #
-# Uso no projeto (.github/workflows/deploy.yml):
-#   on: { push: { branches: [main] }, workflow_dispatch: {} }
-#   jobs:
-#     ci:
-#       uses: moraiscruz/ci-templates/.github/workflows/ci-node.yml@v1
-#     deploy:
-#       needs: ci                                   # sem CI verde, não há deploy
-#       uses: moraiscruz/ci-templates/.github/workflows/deploy-dokploy.yml@v1
-#       permissions: { contents: read, packages: write }
-#       with:
-#         health-url: https://rivka.app/api/health
-#         dokploy-url: ${{ vars.DOKPLOY_URL }}
-#       secrets: inherit
+#   deploy:
+#     needs: build
+#     if: vars.DEPLOY_ENABLED == 'true'
+#     uses: moraiscruz/ci-templates/.github/workflows/deploy-dokploy.yml@main
+#     with:
+#       image: ${{ needs.build.outputs.image }}
+#       health-url: https://example.com/api/health
+#       dokploy-url: ${{ vars.DOKPLOY_URL }}
+#     secrets: inherit
 #
-# Secrets do projeto (de cada dev, no repo dele):
-#   TS_OAUTH_CLIENT_ID, TS_OAUTH_SECRET  — OAuth client Tailscale com tag:ci (só alcança o painel do Dokploy)
-#   DOKPLOY_API_KEY                       — key do PRÓPRIO dev (herda as permissões dele)
+# Secrets do repo chamador:
+#   TS_OAUTH_CLIENT_ID, TS_OAUTH_SECRET  OAuth client Tailscale (tag:ci, só alcança o painel)
+#   DOKPLOY_API_KEY                      key do próprio dev (Settings → Profile → API keys)
 #   DOKPLOY_APPLICATION_ID
 #
-# No Dokploy: Source = Docker, auto-deploy DESLIGADO, registry ghcr.io com PAT classic read:packages.
-# CONFERIR no /swagger do Dokploy v0.31.7 os nomes e campos de application.saveDockerProvider e
-# application.deploy antes do primeiro uso.
+# No Dokploy: Source = Docker, credenciais do GHCR preenchidas uma vez no app, auto-deploy desligado.
+# API validada contra o código do Dokploy v0.31.7: application.one (GET), application.update e
+# application.deploy (POST), header x-api-key. application.update é parcial e não apaga as
+# credenciais do registry (saveDockerProvider apagaria).
+#
+# check-version: o endpoint de health precisa devolver o commit (ex.: {"version":"<sha>"}).
+# Sem isso, a versão antiga continua respondendo durante o rollout e o teste passaria sem ter
+# testado nada.
 name: deploy-dokploy
 
 on:
   workflow_call:
     inputs:
+      image:
+        type: string
+        required: true
       health-url:
         type: string
         required: true
       dokploy-url:
         type: string
-        required: true   # URL do painel na tailnet; passe via vars.DOKPLOY_URL do repo
-      build-args:
-        type: string
-        default: ""
+        required: true
+      check-version:
+        type: boolean
+        default: true
+      timeout-seconds:
+        type: number
+        default: 300
     secrets:
       TS_OAUTH_CLIENT_ID: { required: true }
       TS_OAUTH_SECRET: { required: true }
@@ -43,47 +51,13 @@ on:
       DOKPLOY_APPLICATION_ID: { required: true }
 
 concurrency:
-  group: deploy-${{ github.repository }}
-  cancel-in-progress: false   # nunca interromper um deploy no meio
+  group: deploy-${{ github.repository }}-${{ inputs.health-url }}
+  cancel-in-progress: false
 
 jobs:
-  build:
-    if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
-    runs-on: ubuntu-latest
-    timeout-minutes: 20
-    permissions:
-      contents: read
-      packages: write
-    outputs:
-      image: ${{ steps.vars.outputs.image }}
-    steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
-        with:
-          persist-credentials: false
-      - id: vars
-        run: echo "image=ghcr.io/${GITHUB_REPOSITORY,,}:sha-${GITHUB_SHA}" >> "$GITHUB_OUTPUT"
-      - uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3.12.0
-      - uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3.7.0
-        with:
-          registry: ghcr.io
-          username: ${{ github.actor }}
-          password: ${{ secrets.GITHUB_TOKEN }}
-      - uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6.19.2
-        with:
-          context: .
-          platforms: linux/amd64
-          push: true
-          tags: ${{ steps.vars.outputs.image }}
-          build-args: |
-            APP_VERSION=${{ github.sha }}
-            ${{ inputs.build-args }}
-          cache-from: type=gha
-          cache-to: type=gha,mode=max
-
   deploy:
-    needs: build
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 15
     permissions: {}
     steps:
       - uses: tailscale/github-action@6cae46e2d796f265265cfcf628b72a32b4d7cade # v3.3.0
@@ -91,28 +65,56 @@ jobs:
           oauth-client-id: ${{ secrets.TS_OAUTH_CLIENT_ID }}
           oauth-secret: ${{ secrets.TS_OAUTH_SECRET }}
           tags: tag:ci
-      - name: Deploy, smoke test e rollback
+      - name: Deploy, verificação e rollback
         env:
           API: ${{ inputs.dokploy-url }}/api
           KEY: ${{ secrets.DOKPLOY_API_KEY }}
           APP: ${{ secrets.DOKPLOY_APPLICATION_ID }}
-          IMAGE: ${{ needs.build.outputs.image }}
+          IMAGE: ${{ inputs.image }}
           HEALTH: ${{ inputs.health-url }}
+          CHECK_VERSION: ${{ inputs.check-version }}
+          TIMEOUT: ${{ inputs.timeout-seconds }}
         run: |
           set -euo pipefail
-          call() { curl -fsS -X "$1" "$API/$2" -H "x-api-key: $KEY" -H 'Content-Type: application/json' ${3:+-d "$3"}; }
-          PREV=$(call GET "application.one?applicationId=$APP" | jq -r '.dockerImage // empty')
-          echo "Imagem anterior: ${PREV:-nenhuma}"
-          set_image() { call POST application.saveDockerProvider "$(jq -nc --arg a "$APP" --arg i "$1" '{applicationId:$a, dockerImage:$i}')" >/dev/null; }
-          deploy()   { call POST application.deploy "$(jq -nc --arg a "$APP" '{applicationId:$a}')" >/dev/null; }
-          healthy()  { for i in $(seq 1 30); do curl -fsS -o /dev/null --max-time 5 "$HEALTH" && return 0; sleep 10; done; return 1; }
+          get()  { curl -fsS --max-time 20 "$API/$1" -H "x-api-key: $KEY"; }
+          post() { curl -fsS --max-time 20 -X POST "$API/$1" -H "x-api-key: $KEY" -H 'Content-Type: application/json' -d "$2" >/dev/null; }
 
-          set_image "$IMAGE"; deploy
-          if healthy; then echo "OK: $IMAGE no ar"; exit 0; fi
+          release() {  # $1 = imagem
+            post application.update "$(jq -nc --arg a "$APP" --arg i "$1" '{applicationId:$a, dockerImage:$i}')"
+            post application.deploy "$(jq -nc --arg a "$APP" --arg t "CI ${GITHUB_SHA:0:7}" --arg d "$1" '{applicationId:$a, title:$t, description:$d}')"
+          }
+          live() {  # $1 = trecho esperado no corpo ("" = só HTTP 2xx)
+            local end=$((SECONDS + TIMEOUT)) body
+            while [ $SECONDS -lt $end ]; do
+              if body=$(curl -fsS --max-time 5 "$HEALTH" 2>/dev/null); then
+                [ -z "$1" ] && return 0
+                grep -qF "$1" <<<"$body" && return 0
+              fi
+              sleep 5
+            done
+            return 1
+          }
 
-          echo "::error::health check falhou para $IMAGE"
+          PREV=$(get "application.one?applicationId=$APP" | jq -r '.dockerImage // empty')
+          echo "Anterior: ${PREV:-nenhuma}"
+          echo "Nova:     $IMAGE"
+          if [ "$PREV" = "$IMAGE" ]; then echo "Imagem já está no ar"; exit 0; fi
+
+          release "$IMAGE"
+          EXPECT=""; [ "$CHECK_VERSION" = "true" ] && EXPECT="$GITHUB_SHA"
+          if live "$EXPECT"; then
+            echo "### ✅ Deploy ok: \`$IMAGE\`" >> "$GITHUB_STEP_SUMMARY"; exit 0
+          fi
+
+          echo "::error::A nova versão não respondeu em ${TIMEOUT}s: $HEALTH"
           if [ -n "$PREV" ]; then
-            echo "Rollback para $PREV"; set_image "$PREV"; deploy
-            healthy && echo "::warning::rollback concluído" || echo "::error::rollback também falhou"
+            echo "Rollback para $PREV"
+            release "$PREV"
+            PREV_SHA=""; [ "$CHECK_VERSION" = "true" ] && PREV_SHA="${PREV##*:sha-}"
+            if live "$PREV_SHA"; then
+              echo "### ⚠️ Deploy falhou, rollback ok para \`$PREV\`" >> "$GITHUB_STEP_SUMMARY"
+            else
+              echo "### ❌ Deploy e rollback falharam" >> "$GITHUB_STEP_SUMMARY"
+            fi
           fi
           exit 1

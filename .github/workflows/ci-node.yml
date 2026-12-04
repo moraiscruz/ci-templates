@@ -58,10 +58,12 @@ jobs:
           cache: npm
       - run: npm ci
       - name: Scripts
+        env:
+          STEPS: ${{ inputs.steps }}
         run: |
           set -euo pipefail
-          for s in ${{ inputs.steps }}; do
-            if node -e "process.exit(require('./package.json').scripts?.['$s'] ? 0 : 1)"; then
+          for s in $STEPS; do
+            if S="$s" node -e "process.exit(require('./package.json').scripts?.[process.env.S] ? 0 : 1)"; then
               echo "::group::npm run $s"; npm run "$s"; echo "::endgroup::"
             else
               echo "::notice::script '$s' não existe em package.json, pulado"
