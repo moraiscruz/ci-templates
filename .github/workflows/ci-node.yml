@@ -4,7 +4,7 @@
 #   on: { pull_request: {}, push: { branches: [main] } }
 #   jobs:
 #     ci:
-#       uses: moraiscruz/ci-templates/.github/workflows/ci-node.yml@v1
+#       uses: moraiscruz/ci-templates/.github/workflows/ci-node.yml@main
 #       with:
 #         steps: "lint typecheck test build"   # scripts npm, na ordem; ausentes são pulados
 #         postgres: true                         # sobe Postgres 17 em localhost:5432
