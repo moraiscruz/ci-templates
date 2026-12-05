@@ -119,10 +119,17 @@ jobs:
           PREV=$(get "application.one?applicationId=$APP" | jq -r '.dockerImage // empty')
           echo "Anterior: ${PREV:-nenhuma}"
           echo "Nova:     $IMAGE"
-          if [ "$PREV" = "$IMAGE" ]; then echo "Imagem já está no ar"; exit 0; fi
+          EXPECT=""; [ "$CHECK_VERSION" = "true" ] && EXPECT="$GITHUB_SHA"
+          if [ "$PREV" = "$IMAGE" ]; then
+            # Mesma imagem: só pula se estiver respondendo (o app pode ter sido parado no painel).
+            if body=$(curl -fsS --max-time 5 "$HEALTH" 2>/dev/null) && { [ -z "$EXPECT" ] || grep -qF "$EXPECT" <<<"$body"; }; then
+              echo "Imagem já está no ar e respondendo"; exit 0
+            fi
+            echo "Imagem já configurada mas o health não responde: refazendo o deploy"
+            PREV=""   # sem rollback para a mesma imagem
+          fi
 
           release "$IMAGE"
-          EXPECT=""; [ "$CHECK_VERSION" = "true" ] && EXPECT="$GITHUB_SHA"
           if live "$EXPECT"; then
             echo "### ✅ Deploy ok: \`$IMAGE\`" >> "$GITHUB_STEP_SUMMARY"; exit 0
           fi
